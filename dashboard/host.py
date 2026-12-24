@@ -17,6 +17,7 @@ from workshop_templates import DEFAULT_RESOURCES, SLUG, load_template, portal_ur
 INSTALL = Path("/opt/workshop")
 EVENT = Path("/var/lib/workshop/event.json")
 SESSION_CACHE = Path("/run/workshop-session-status.json")
+VOLUME_CACHE = Path("/run/workshop-screen-volume.json")
 SESSION_TTL = 1.5
 LOGIN = re.compile(r"[a-z][a-z0-9-]{0,23}-[0-9a-f]{8}-team-([1-4])(?:-[0-9a-f]{8})?")
 
@@ -84,24 +85,61 @@ def active_logins():
     return {login for login in history if (match := LOGIN.fullmatch(login)) and match[1] in live_slots}
 
 
-def cached_active_logins(event_run):
+def cached_probe(path, key, probe, valid):
     # Each dashboard socket request starts a process. Share one short-lived
     # snapshot across officer polls and let only one process refresh it.
-    with SESSION_CACHE.open("a+") as cache:
+    with path.open("a+") as cache:
         fcntl.flock(cache, fcntl.LOCK_EX)
         cache.seek(0)
         try:
             snapshot = json.load(cache)
         except ValueError:
             snapshot = {}
-        if (snapshot.get("event") == event_run and
-                0 <= time.monotonic() - snapshot["time"] < SESSION_TTL):
-            return set(snapshot["logins"])
+        if (isinstance(snapshot, dict) and snapshot.get("key") == key
+                and type(snapshot.get("time")) in (int, float)
+                and 0 <= time.monotonic() - snapshot["time"] < SESSION_TTL
+                and "value" in snapshot and valid(snapshot["value"])):
+            return snapshot["value"]
+        value = probe()
+        if not valid(value):
+            raise RuntimeError("Invalid workshop service response.")
         cache.seek(0)
         cache.truncate()
-        logins = active_logins()
-        json.dump({"event": event_run, "time": time.monotonic(), "logins": sorted(logins)}, cache)
-        return logins
+        json.dump({"key": key, "time": time.monotonic(), "value": value}, cache)
+        return value
+
+
+def cached_active_logins(event_run):
+    def probe():
+        try:
+            return sorted(active_logins())
+        except (OSError, RuntimeError, subprocess.TimeoutExpired):
+            # Share an outage too, so waiting polls don't each pay a Docker timeout.
+            return None
+
+    def valid(value):
+        return value is None or (isinstance(value, list)
+                                 and all(isinstance(item, str) and LOGIN.fullmatch(item) for item in value))
+
+    logins = cached_probe(SESSION_CACHE, event_run, probe, valid)
+    if logins is None:
+        raise RuntimeError("The portal is unavailable.")
+    return set(logins)
+
+
+def screen_volume():
+    def probe():
+        return run("docker", "volume", "inspect", "--format", "{{.Mountpoint}}",
+                   "workshop_screens", timeout=3)
+
+    def valid(value):
+        if not isinstance(value, str) or "\x00" in value:
+            return False
+        path = Path(value)
+        return (path.is_absolute() and path.parts[-2:] == ("workshop_screens", "_data")
+                and not path.is_symlink() and path.is_dir())
+
+    return Path(cached_probe(VOLUME_CACHE, "workshop_screens", probe, valid))
 
 
 def guest_statuses(event):
@@ -203,9 +241,7 @@ def handle(data):
         if op == "screen":
             generation = team.get("screen_generation")
             recording = f"{username}-r{generation}" if generation else username
-            path = Path(run("docker", "volume", "inspect", "--format", "{{.Mountpoint}}",
-                            "workshop_screens", timeout=3))
-            chunk = read_recording(path, recording, data.get("token"), data.get("offset", 0))
+            chunk = read_recording(screen_volume(), recording, data.get("token"), data.get("offset", 0))
             _, current = team_at(slot, username)
             if current.get("screen_generation") != generation:
                 raise ValueError("The team screen changed during the request.")
@@ -213,11 +249,14 @@ def handle(data):
         if not team["ready"] or guest_statuses(event).get(f"ws-team-{slot}") != "Running":
             raise ValueError("This team is not ready to connect.")
         active_logins()
-        _, team = team_at(slot, username)
-        if not team["ready"]:
+        _, current = team_at(slot, username)
+        if current.get("screen_generation") != team.get("screen_generation"):
+            raise ValueError("That team changed. Refresh the dashboard and try again.")
+        if not current["ready"]:
             raise ValueError("This team is not ready to connect.")
-        return {"team": username, "username": team.get("portal_login", username),
-                "password": team["password"], "portal": portal_url()}
+        return {"team": username, "username": current.get("portal_login", username),
+                "generation": current.get("screen_generation"),
+                "password": current["password"], "portal": portal_url()}
     raise ValueError("Unknown dashboard operation.")
 
 

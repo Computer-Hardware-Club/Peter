@@ -21,7 +21,12 @@ if [[ ! -r $guest_assets/workshop-login.sh || ! -r $guest_assets/chcfetch ]]; th
     exit 1
 fi
 
-exec 9>/var/lib/workshop/lock
+# During bootstrap install.sh already holds this lock on fd 9. Reopening it
+# would contend with the parent. Still take flock for every invocation.
+lock=/var/lib/workshop/lock
+if ! python3 -c 'import os, sys; sys.exit(not os.path.samefile(9, sys.argv[1]))' "$lock" 2>/dev/null; then
+    exec 9>>"$lock"
+fi
 flock -n 9 || { echo 'Another workshop command is running.' >&2; exit 1; }
 if [[ -e /var/lib/workshop/event.json ]]; then
     echo 'Destroy the active event before building an image.' >&2

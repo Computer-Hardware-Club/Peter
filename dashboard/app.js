@@ -1,6 +1,7 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
+const IDLE_SCREEN_POLL_MS = 5000;
 const model = {
   mode: "loading",
   state: null,
@@ -246,18 +247,16 @@ function renderState() {
   renderTeam(getTeam(), busy);
   syncTerminalTiles(teams);
   renderScreens();
-  if (model.credentials) {
-    const team = getTeam(model.credentials.slot);
-    if (model.stateStale || !team?.ready || team.username !== model.credentials.team) closeCredentials();
-  }
+  if (model.credentials && !credentialsCurrent(model.credentials)) closeCredentials();
 }
 
 async function refreshState({ fresh = false } = {}) {
+  const revision = model.revision;
   if (model.stateRequest) {
     if (!fresh) return model.stateRequest;
     await model.stateRequest;
+    if (revision !== model.revision) return;
   }
-  const revision = model.revision;
   const request = (async () => {
     try {
       const state = await api("/api/state");
@@ -357,6 +356,9 @@ async function refreshScreen(team) {
   const { username, slot, screenGeneration } = team;
   let entry = model.screens.get(username);
   if (entry?.loading) return;
+  // Each read starts a host helper. Keep checking idle screens for short sessions
+  // between roster updates, but resume full speed as soon as a team connects.
+  if (team.active === false && entry?.idleUntil > performance.now()) return;
   if (!entry) {
     entry = { mirror: new ScreenMirror(document.createElement("div")), generation: screenGeneration };
     entry.mirror.onframe = renderScreens;
@@ -364,6 +366,7 @@ async function refreshScreen(team) {
   }
   const current = () => model.screens.get(username) === entry && getTeam(slot)?.username === username;
   entry.loading = true;
+  entry.idleUntil = 0;
   try {
     // Bound each team's replay work per poll even while the recording grows.
     for (let count = 0; count < 4; count++) {
@@ -371,9 +374,13 @@ async function refreshScreen(team) {
       if (entry.mirror.token) query.set("token", entry.mirror.token);
       const result = await api(`${teamPath(team, "screen")}?${query}`);
       if (!current()) return;
-      if (result.team !== username || result.generation !== screenGeneration) return;
+      if (result.team !== username || result.generation !== screenGeneration) {
+        entry.failed = true;
+        return;
+      }
       entry.mirror.apply(result);
       Object.assign(entry, { storageLow: result.storageLow, more: result.more, failed: false });
+      if (!result.more && team.active === false) entry.idleUntil = performance.now() + IDLE_SCREEN_POLL_MS;
       if (!result.more || document.hidden || (!model.allTerminals && model.selected !== slot)) break;
     }
   } catch (error) {
@@ -400,18 +407,23 @@ function refreshScreens() {
 
 async function sendAction(payload) {
   if (model.stateStale || model.submitting || model.state?.job?.state === "running") return;
+  const revision = model.revision;
   model.submitting = true;
   renderState();
   try {
     await api("/api/action", payload);
+    if (revision !== model.revision) return;
     await refreshState({ fresh: true });
-    refreshScreens();
+    if (revision === model.revision) refreshScreens();
   } catch (error) {
+    if (revision !== model.revision) return;
     if (error.status === 401) signInScreen("Your session ended. Sign in again.");
     else message(error.message, true);
   } finally {
-    model.submitting = false;
-    renderState();
+    if (revision === model.revision) {
+      model.submitting = false;
+      renderState();
+    }
   }
 }
 
@@ -440,6 +452,11 @@ function closeCredentials() {
   resetCredentialView();
 }
 
+function credentialsCurrent({ slot, team, generation }) {
+  const current = getTeam(slot);
+  return !model.stateStale && current?.ready && current.username === team && current.screenGeneration === generation;
+}
+
 async function openCredentials(slot) {
   const team = getTeam(slot);
   if (!team?.ready) return;
@@ -451,12 +468,12 @@ async function openCredentials(slot) {
   try {
     const credentials = await api(teamPath(team, "credentials"));
     if (revision !== model.credentialRevision || !$("credentials-dialog").open) return;
-    const current = getTeam(slot);
-    if (model.stateStale || !current?.ready || current.username !== team.username || current.username !== credentials.team) {
+    const details = { ...credentials, slot };
+    if (team.username !== credentials.team || !credentialsCurrent(details)) {
       $("credentials-message").textContent = "The team changed. Close this window and open its credentials again.";
       return;
     }
-    model.credentials = { ...credentials, slot };
+    model.credentials = details;
     $("credentials-message").textContent = "Share these details privately with this team.";
     $("team-username").textContent = credentials.username;
     $("team-password").textContent = credentials.password;

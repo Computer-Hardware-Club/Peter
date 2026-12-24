@@ -150,6 +150,15 @@ docker run --rm --network none guacamole/guacamole:1.6.0 /opt/guacamole/bin/init
 install -m 0644 "$active"/infra/workshop-{portal,firewall,recordings}.service "$active"/infra/workshop-recordings.timer /etc/systemd/system/
 "${compose[@]}" build guacd
 systemctl enable --now workshop-firewall.service workshop-portal.service workshop-recordings.timer
+# Exercise the installed health check against an initialized but unusable schema.
+db_probe=$(docker inspect --format '{{index .Config.Healthcheck.Test 1}}' workshop-db-1)
+sql "REVOKE SELECT ON guacamole_connection FROM guacamole;"
+if docker exec workshop-db-1 sh -ec "$db_probe"; then
+    echo 'The database reported healthy without portal read access.' >&2
+    exit 1
+fi
+sql "GRANT SELECT ON guacamole_connection TO guacamole;"
+docker exec workshop-db-1 sh -ec "$db_probe"
 sql "CREATE TABLE release_fixture (value text); INSERT INTO release_fixture VALUES ('retained'); GRANT SELECT ON release_fixture TO guacamole;"
 
 set_version after

@@ -57,6 +57,7 @@ class ProvisioningTest(unittest.TestCase):
         reset = workshop["reset"]
         with patch.dict(reset.__globals__, {
             "check_host": lambda *_: None,
+            "require_pinned_image": lambda _: None,
             "owned_resources": lambda *_: ({}, {}),
             "provision": lambda event, slots, **options: commands.append((slots, options)),
         }):
@@ -73,6 +74,7 @@ class ProvisioningTest(unittest.TestCase):
         capacity = []
         with patch.dict(reset.__globals__, {
             "owned_resources": lambda *_: ({"ws-team-1": {"status": "Running"}}, {}),
+            "require_pinned_image": lambda _: None,
             "check_host": lambda *args: capacity.append(args),
             "provision": lambda *args, **options: None,
         }):

@@ -44,7 +44,7 @@ git diff --check
 ./workshop validate-template base
 ./workshop validate-template malware
 python3 -m unittest discover -s tests -q
-node --test portal-reset/*.test.js
+node --test portal-reset/*.test.js dashboard/*.test.js
 ```
 
 - **Templates** should also pass `./workshop validate-template YOUR_TEMPLATE_ID`. Replace `YOUR_TEMPLATE_ID` with the new directory name. If you have a test host, run the [one-team acceptance steps](templates.md#5-run-a-test-workshop) including reset. Check that the exercise files are readable and editable by the participant where appropriate.

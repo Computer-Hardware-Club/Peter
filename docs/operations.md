@@ -54,10 +54,12 @@ df -h /var/lib/incus
 ```
 
 - Teams provision independently. If a team still shows pending after the command exits, or reports that it needs a retry, fix the service or VM problem and use **Retry VM** or run `sudo workshop reset --team N --yes --keep-password`. The CLI serializes event mutations and checks Incus ownership before removing a resource. If the event state was lost and a reserved resource remains, verify its `user.workshop.run` marker and name in Incus before removing it manually. Review the database connection and login records before removing an orphan.
+- Before adding or resetting teams, Peter checks that the original VM image is still installed. If it is missing, restore the pinned fingerprint. Pointing an alias at a different image will leave the check failing. If a password rotation fails, retrying the VM finishes the pending rotation. Retrieve and share the new credentials once the VM is ready.
+- If recording cleanup fails, restore Docker volume access and retry the same removal or destroy command. Peter keeps the affected team identities until cleanup succeeds.
 - For an SSH host key mismatch, reset the team from the pinned image. The portal pins each new VM’s Ed25519 host key before granting access.
 - Test HTTP on Peter using `curl -fsS http://127.0.0.1:8080/ -o /dev/null`. If this works and the public hostname fails, check `sudo journalctl -u cloudflared.service -b`, Cloudflare connector health, and the hostname route and Access settings.
 - Use `sudo systemctl reload workshop-firewall` to apply changes atomically to the workshop tables. Keep general firewall managers from flushing the full nftables ruleset while VMs are running.
-- If the database initialization fails on a new host, inspect `sudo docker logs workshop-db-1`. Its health check requires the schema and the application role. Treat any existing volume as persistent data and preserve it before repair.
+- If the database initialization fails on a new host, inspect `sudo docker logs workshop-db-1`. Its health check connects over the Docker network as the portal user and verifies read access to the connection table. Check the application password and database grants if that check fails. Treat any existing volume as persistent data and preserve it before repair.
 - A host reboot interrupts browser sessions. Participants can reconnect with the same team credentials after the portal and guests recover.
 
 ## Stage, apply, and roll back a release

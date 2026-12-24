@@ -27,14 +27,18 @@ function setup(target = { closest: () => null }) {
         } }
     };
     const clipboard = { readText: async () => "fallback" };
-    const element = () => ({ append() {}, setAttribute() {}, addEventListener() {}, focus() {} });
+    const element = () => ({
+        children: [], append(...nodes) { this.children.push(...nodes); }, setAttribute() {},
+        addEventListener(name, callback) { this[name] = callback; }, focus() {}, select() {}
+    });
+    const body = element();
     vm.runInNewContext(source, {
         angular: { module: () => ({ run: (registration) =>
             registration.at(-1)({ path: () => path }, { get: (name) => services[name] }, {
                 $on: (name, listener) => { broadcasts[name] = listener; },
                 $watch() {}
             }) }) },
-        document: { activeElement: target, body: element(), createElement: element },
+        document: { activeElement: target, body, createElement: element },
         navigator: { clipboard },
         window: {
             addEventListener: (name, listener, capture) => {
@@ -59,11 +63,27 @@ function setup(target = { closest: () => null }) {
         return event;
     }
 
-    return { clipboard, sent, dispatch,
+    const [copy, paste, panel] = body.children[0].children;
+    return { clipboard, sent, dispatch, copy, paste, panel,
         select: (text) => broadcasts.guacClipboard(null, { source: client.id, data: text }),
         leave: () => { path = "/"; },
         tick: async () => { for (const callback of timers.splice(0)) await callback(); } };
 }
+
+test("a delayed copy result cannot discard text in a newer manual paste", async () => {
+    const { clipboard, select, copy, paste, panel } = setup();
+    let resolve;
+    clipboard.writeText = () => new Promise((done) => { resolve = done; });
+    select("terminal output");
+    const copying = copy.click();
+    paste.click();
+    const [, input, send] = panel.children;
+    input.value = "my unfinished command";
+    resolve();
+    await copying;
+    assert.equal(input.value, "my unfinished command");
+    assert.equal(send.hidden, false);
+});
 
 for (const modifier of ["metaKey", "ctrlKey"]) {
     for (const shiftKey of [false, true]) {

@@ -37,8 +37,18 @@ def host_request(op, **data):
         client.connect(SOCKET)
         client.sendall(message)
         with client.makefile("rb") as stream:
-            result = json.loads(stream.readline(524288))
-    if result.get("error"):
+            line = stream.readline(524288)
+    if not line.endswith(b"\n"):
+        raise EOFError("Incomplete dashboard host reply.")
+    try:
+        result = json.loads(line)
+    except (ValueError, RecursionError) as exc:
+        raise OSError("Invalid dashboard host reply.") from exc
+    if not isinstance(result, dict):
+        raise OSError("Invalid dashboard host reply.")
+    if "error" in result:
+        if not isinstance(result["error"], str) or not result["error"]:
+            raise OSError("Invalid dashboard host error.")
         raise ValueError(result["error"])
     return result
 
@@ -150,7 +160,7 @@ class Request(BaseHTTPRequestHandler):
         return cookie["workshop_session"].value if "workshop_session" in cookie else ""
 
     def allowed_request(self):
-        if self.headers.get("Host") != self.server.host_header:
+        if self.headers.get_all("Host") != [self.server.host_header]:
             self.error(HTTPStatus.MISDIRECTED_REQUEST, "Open the dashboard using its configured address.")
             return False
         login = self.server.tailscale_login
@@ -160,10 +170,20 @@ class Request(BaseHTTPRequestHandler):
         return True
 
     def read_json(self):
-        size = int(self.headers.get("Content-Length", "0"))
-        if not 0 < size <= 8192 or self.headers.get_content_type() != "application/json":
+        lengths = self.headers.get_all("Content-Length", [])
+        if ("Transfer-Encoding" in self.headers or len(lengths) != 1
+                or not re.fullmatch(r"[0-9]{1,4}", lengths[0]) or not 0 < int(lengths[0]) <= 8192
+                or len(self.headers.get_all("Content-Type", [])) != 1
+                or self.headers.get_content_type() != "application/json"):
             raise ValueError("Expected a small JSON request.")
-        data = json.loads(self.rfile.read(size))
+        size = int(lengths[0])
+        body = self.rfile.read(size)
+        if len(body) != size:
+            raise ValueError("Incomplete dashboard request.")
+        try:
+            data = json.loads(body)
+        except (ValueError, RecursionError) as exc:
+            raise ValueError("Invalid dashboard request.") from exc
         if not isinstance(data, dict):
             raise ValueError("Invalid dashboard request.")
         return data
@@ -204,7 +224,7 @@ class Request(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed_request():
             return
-        if self.headers.get("Origin") != self.server.origin:
+        if self.headers.get_all("Origin") != [self.server.origin]:
             self.error(HTTPStatus.FORBIDDEN, "Open the dashboard directly in your browser.")
             return
         app = self.server.dashboard
@@ -223,8 +243,8 @@ class Request(BaseHTTPRequestHandler):
             if not csrf:
                 self.error(HTTPStatus.UNAUTHORIZED, "Sign in to the officer dashboard.")
                 return
-            supplied = self.headers.get("X-CSRF-Token", "").encode()
-            if not secrets.compare_digest(csrf.encode(), supplied):
+            supplied = self.headers.get_all("X-CSRF-Token", [])
+            if len(supplied) != 1 or not secrets.compare_digest(csrf.encode(), supplied[0].encode()):
                 self.error(HTTPStatus.FORBIDDEN, "Reload the dashboard and try again.")
                 return
             if self.path == "/api/action":

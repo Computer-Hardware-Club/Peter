@@ -8,6 +8,7 @@ services:
     command: [postgres, -c, log_min_error_statement=panic]
     mem_limit: 512m
     pids_limit: 100
+    security_opt: [no-new-privileges:true]
     environment:
       POSTGRES_DB: guacamole
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
@@ -18,13 +19,13 @@ services:
       - ./db-init.sh:/docker-entrypoint-initdb.d/10-workshop.sh:ro
     networks: [database]
     healthcheck:
-      # Check the real TCP listener and completion of both initialization scripts.
+      # Use the portal role and the same network authentication as the web app.
+      # The local PostgreSQL listener can allow connections without a password.
       test:
         - CMD-SHELL
         - >-
-          test "$$(PGPASSWORD="$$POSTGRES_PASSWORD" psql -XqAt -h 127.0.0.1 -U postgres -d guacamole
-          -c "SELECT to_regclass('guacamole_connection') IS NOT NULL AND EXISTS
-          (SELECT 1 FROM pg_roles WHERE rolname = 'guacamole')")" = t
+          PGPASSWORD="$$APP_DB_PASSWORD" psql -XqAtw -h db -U guacamole -d guacamole
+          -c 'SELECT 1 FROM guacamole_connection LIMIT 0'
       interval: 5s
       timeout: 3s
       retries: 20

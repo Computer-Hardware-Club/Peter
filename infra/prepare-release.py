@@ -3,7 +3,6 @@
 
 from pathlib import Path
 import shutil
-import stat
 import subprocess
 import sys
 from zipfile import ZipFile
@@ -18,6 +17,9 @@ def prepare(release, baseline, candidate):
     jar = candidate / JAR
     if jar.is_symlink() or any(parent.is_symlink() for parent in (jar.parent, jar.parent.parent)):
         raise SystemExit("Review the symlinked portal extension before applying.")
+    for filename in EXTENSION:
+        if (candidate / "portal-reset" / filename).is_symlink():
+            raise SystemExit(f"Review the symlinked extension source {filename} before applying.")
     if jar.is_file():
         with ZipFile(jar) as installed:
             for asset in installed.infolist():
@@ -26,8 +28,6 @@ def prepare(release, baseline, candidate):
                     # The JAR is the runtime source of truth on installs with
                     # locally patched extensions.
                     target = candidate / "portal-reset" / asset.filename
-                    if target.is_symlink():
-                        raise SystemExit(f"Review the symlinked extension source {asset.filename} before applying.")
                     target.write_bytes(data)
                 else:
                     extra_assets[asset.filename] = data
@@ -65,8 +65,10 @@ def prepare(release, baseline, candidate):
                 if merged.returncode:
                     conflicts.append(str(name))
                     continue
-                target.write_bytes(merged.stdout)
-                continue
+                incoming = merged.stdout
+            # Keep the site's owner and permissions when updating an existing file.
+            target.write_bytes(incoming)
+            continue
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
 
@@ -96,7 +98,6 @@ def prepare(release, baseline, candidate):
     if reference.exists():
         shutil.rmtree(reference)
     shutil.copytree(release, reference)
-    candidate.chmod(stat.S_IMODE(release.stat().st_mode))
 
 
 if __name__ == "__main__":

@@ -97,6 +97,16 @@ def guests():
     return {vm["name"]: vm for vm in json.loads(incus("list", "--format", "json"))}
 
 
+def vm_images():
+    images = json.loads(incus("image", "list", "--format", "json"))
+    return [image for image in images if image["type"] == "virtual-machine"]
+
+
+def require_pinned_image(event):
+    if not any(image["fingerprint"] == event["image"] for image in vm_images()):
+        raise RuntimeError("The event's pinned image is missing. Restore it before adding or resetting teams.")
+
+
 def networks():
     return {net["name"]: net for net in json.loads(
         incus("network", "list", "--format", "json", project="default")
@@ -393,6 +403,7 @@ def provision(event, slots, replacing=False):
                                   file=sys.stderr, flush=True)
                     print(f"Team {slot}: {team['error']}", file=sys.stderr, flush=True)
                 else:
+                    team.pop("rotation_pending", None)
                     team["ready"] = True
                     print(f"{identity(slot)[0]} is ready", flush=True)
                 team.pop("resetting", None)
@@ -466,9 +477,8 @@ def deploy(args):
     resources = template["resources"]
     require_team_capacity(args.teams, resources)
     image = next((
-        item["fingerprint"] for item in json.loads(incus("image", "list", "--format", "json"))
-        if item["type"] == "virtual-machine"
-        and any(alias["name"] == template["image"] for alias in item["aliases"] or [])
+        item["fingerprint"] for item in vm_images()
+        if any(alias["name"] == template["image"] for alias in item["aliases"] or [])
     ), "")
     if not FINGERPRINT.fullmatch(image):
         raise RuntimeError(f"Template image {template['image']} is not installed. "
@@ -491,6 +501,7 @@ def add_team(event):
     slot = next((slot for slot in TEAM_SLOTS if slot not in current), None)
     if slot is None:
         raise RuntimeError("This event already has four teams.")
+    require_pinned_image(event)
     check_available([slot], resources)
     if slot > len(event["teams"]):
         event["teams"].append(new_team(event, slot))
@@ -522,6 +533,8 @@ def reset(event, slot, keep_password=True):
     if not slots:
         raise RuntimeError("There are no teams to reset. Add a team first.")
     current, _ = owned_resources(event, slots)
+    # Check once for the whole batch before changing passwords or deleting any VM.
+    require_pinned_image(event)
     # Provisioning deletes each existing VM before allocating its replacement.
     # Keep the host reserve and budget a new disk for any missing VM.
     missing = sum(identity(number)[0] not in current for number in slots)
@@ -530,9 +543,12 @@ def reset(event, slot, keep_password=True):
     for team in teams:
         team["ready"] = False
         team["screen_generation"] = secrets.token_hex(6)
-        team["resetting"] = keep_password
         if not keep_password:
             team["password"] = secrets.token_urlsafe(24)
+            team["rotation_pending"] = True
+        # A prior rotation may have stopped before revoking the old account.
+        # A retry must install the saved password before reporting readiness.
+        team["resetting"] = not team.get("rotation_pending")
     provision(event, slots, replacing=True)
 
 
@@ -567,12 +583,17 @@ COMMIT;
 def clear_recordings(teams):
     logins = "|".join(re.escape(team["login"]) for team in teams)
     filenames = re.compile(rf"(?:{logins})(?:-r[0-9a-f]{{12}})?(?:\.guac)?(?:\.\d+)?(?:\.timing)?")
+    # Missing legacy volumes are normal. Docker errors must leave the team
+    # identity in event.json so an officer can retry the cleanup.
+    volumes = run("docker", "volume", "ls", "--format", "{{.Name}}", timeout=10).splitlines()
     for volume in ("workshop_screens", "workshop_recordings"):
-        try:
-            mountpoint = run("docker", "volume", "inspect", "--format", "{{.Mountpoint}}", volume, timeout=10)
-        except subprocess.CalledProcessError:
+        if volume not in volumes:
             continue
-        for entry in Path(mountpoint).iterdir():
+        mountpoint = run("docker", "volume", "inspect", "--format", "{{.Mountpoint}}", volume, timeout=10)
+        directory = Path(mountpoint)
+        if not directory.is_absolute() or directory == Path("/") or directory.is_symlink():
+            raise RuntimeError(f"Invalid recording volume mountpoint for {volume}.")
+        for entry in directory.iterdir():
             if filenames.fullmatch(entry.name):
                 entry.unlink(missing_ok=True)
 
