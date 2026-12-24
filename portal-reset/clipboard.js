@@ -50,6 +50,7 @@
         input.setAttribute("aria-label", "Terminal clipboard text");
 
         function close() {
+            pending = null;
             panel.hidden = true;
             input.value = "";
             panelClient = null;
@@ -57,6 +58,7 @@
 
         function show(client, text, selection) {
             if (activeClient() !== client) return;
+            pending = null;
             panelClient = client;
             panel.hidden = false;
             message.textContent = text;
@@ -82,11 +84,13 @@
                 show(client, "Select text in the terminal first.");
                 return;
             }
+            const request = { client };
+            pending = request;
             try {
                 await navigator.clipboard.writeText(text);
-                show(client, "Terminal selection copied.");
+                if (pending === request) show(client, "Terminal selection copied.");
             } catch {
-                show(client, "Use your browser’s Copy command to copy the selected text.", text);
+                if (pending === request) show(client, "Use your browser’s Copy command to copy the selected text.", text);
             }
         });
         const pasteButton = button("Paste text", () => {
@@ -106,7 +110,7 @@
         tools.append(copy, pasteButton, panel);
         document.body.append(tools);
         $rootScope.$watch(activeClient, (client) => {
-            pending = null;
+            copying = null;
             close();
             tools.hidden = !client;
         });

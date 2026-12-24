@@ -136,7 +136,7 @@
             const state = client?.clientState.connectionState;
             const terminal = terminalStates.includes(state);
             const transient = state === states.DISCONNECTED
-                ? context.connected || context.phase === "reconnecting"
+                ? context.connected || context.phase === "reconnecting" || context.phase === "timed-out"
                 : transientCodes.has(client?.clientState.statusCode);
 
             if (marker.state === "resetting" || marker.state === "failed") {

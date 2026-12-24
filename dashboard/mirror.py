@@ -41,7 +41,7 @@ def read_recording(directory: Path, identity: str, token: str | None = None,
             if newest is None or candidate > newest:
                 newest = candidate
     storage = os.statvfs(directory)
-    storage_low = storage.f_bavail * storage.f_frsize < LOW_SPACE
+    storage_low = storage.f_bavail * storage.f_frsize <= LOW_SPACE
     empty = {"token": None, "offset": 0, "data": "", "more": False, "storageLow": storage_low}
     if newest is None:
         return empty

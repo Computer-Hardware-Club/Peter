@@ -20,10 +20,13 @@ jobs:
           node-version: '24'
       - name: Unit and syntax tests
         run: |
-          node --test portal-reset/*.test.js
+          node --test portal-reset/*.test.js dashboard/*.test.js
           python3 -m unittest discover -s tests -q
-          bash -n install.sh
-          bash -n tests/portal-lab.sh
+          for script in ./*.sh infra/*.sh guest/* templates/*.sh templates/*/*.sh tests/*.sh; do
+            bash -n "$script"
+          done
+          ./workshop validate-template base
+          ./workshop validate-template malware
       - name: Build and check guacd
         run: |
           docker build --tag peter-guacd:review-check infra/guacd

@@ -121,8 +121,15 @@ restart_dashboard() {
 
 if [[ $mode == --rollback-portal ]]; then
     [[ -s $previous/.guacd-image ]] || { echo 'No previous installation to restore.' >&2; exit 1; }
-    stop_portal
     read -r image_id image_tag < "$previous/.guacd-image"
+    # A pruned image or unusable saved configuration must not take down the
+    # running portal. Validate the rollback target before stopping anything.
+    [[ $image_id =~ ^sha256:[a-f0-9]{64}$ && -n $image_tag && $image_tag != *[[:space:]]* ]] ||
+        { echo 'Invalid saved guacd image metadata.' >&2; exit 1; }
+    docker image inspect "$image_id" >/dev/null
+    compose_at "$previous" config --quiet
+    nft -c -f "$previous/infra/firewall.nft"
+    stop_portal
     docker image tag "$image_id" "$image_tag"
     exchange "$active" "$previous"
     if [[ ! -f $active/infra/workshop-recordings.timer ]]; then

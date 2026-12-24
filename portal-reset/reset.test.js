@@ -277,3 +277,17 @@ test("the recovery window expires while connection metadata is unavailable", asy
     await app.tick();
     assert.equal(app.reconnects, 2);
 });
+
+test("a disconnected initial attempt keeps the manual retry option after timeout", async () => {
+    const app = setup(states.TUNNEL_ERROR, codes.SERVER_ERROR);
+    await app.tick();
+    app.setConnectionState(states.DISCONNECTED);
+    app.advance(120000);
+    await app.tick();
+    assert.match(app.message.textContent, /Retry or ask/);
+    await app.tick();
+    assert.match(app.message.textContent, /Retry or ask/);
+    app.retry();
+    await app.tick();
+    assert.equal(app.reconnects, 2);
+});
