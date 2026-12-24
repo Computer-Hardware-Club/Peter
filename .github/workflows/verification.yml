@@ -50,6 +50,7 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y nftables
           fi
+          sudo bash tests/firewall-lab.sh
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash tests/release-lab.sh "$RUNNER_TEMP"
       - name: Collect lab logs
         if: failure()
