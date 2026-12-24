@@ -1,6 +1,8 @@
 # Reload only our table, in one transaction. Leave every other firewall intact.
 add table inet workshop
-flush table inet workshop
+# Flushing a table leaves named set members behind, including former teams.
+# Add first so deletion also works on first boot. Rebuild in this same batch.
+delete table inet workshop
 table inet workshop {
     set guests {
         type ifname
